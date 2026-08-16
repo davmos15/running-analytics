@@ -27,5 +27,19 @@ service cloud.firestore {
     match /users/{athleteId}/{document=**} {
       allow read, write: if true; // Temporarily allow all access for Strava-based auth
     }
+
+    // Per-call LLM usage/cost records, written only by Cloud Functions via the
+    // admin SDK (which bypasses these rules). Signed-in users may read their own
+    // records so the Settings page can show month-to-date spend.
+    match /aiUsage/{recordId} {
+      allow read: if request.auth != null && request.auth.uid == resource.data.userId;
+      allow write: if false;
+    }
+
+    // Rate-limit counters. Server-only: a client that could write here could
+    // reset its own quota, so no client access at all.
+    match /aiRateLimits/{document=**} {
+      allow read, write: if false;
+    }
   }
 }
