@@ -71,10 +71,21 @@ function estimateCostUsd(model, usage = {}) {
   return Math.round(cost * 1e6) / 1e6;
 }
 
-/** Whether a given provider has a key configured. */
+/**
+ * Firebase requires every secret bound to a function to exist before deploy, so
+ * a single-provider setup still has to create a placeholder for the other one.
+ * These sentinels let that placeholder mean "not configured".
+ */
+const UNSET_SENTINELS = new Set(['', 'unset', 'none', 'disabled', 'placeholder']);
+
+function keyConfigured(value) {
+  return Boolean(value) && !UNSET_SENTINELS.has(String(value).trim().toLowerCase());
+}
+
+/** Whether a given provider has a usable key configured. */
 function providerConfigured(provider) {
-  if (provider === PROVIDERS.CLAUDE) return Boolean(process.env.ANTHROPIC_API_KEY);
-  if (provider === PROVIDERS.GEMINI) return Boolean(process.env.GEMINI_API_KEY);
+  if (provider === PROVIDERS.CLAUDE) return keyConfigured(process.env.ANTHROPIC_API_KEY);
+  if (provider === PROVIDERS.GEMINI) return keyConfigured(process.env.GEMINI_API_KEY);
   return false;
 }
 
@@ -106,7 +117,19 @@ function allowedEmails() {
   return (process.env.AI_ALLOWED_EMAILS || '')
     .split(',')
     .map((e) => e.trim().toLowerCase())
-    .filter(Boolean);
+    .filter((e) => e && !UNSET_SENTINELS.has(e));
+}
+
+/**
+ * Whose documents the functions read.
+ *
+ * The app has no per-user data model — firebaseService.getUserId() returns the
+ * fixed key 'default' and plans are stored under it. This mirrors that rather
+ * than trusting a client-supplied owner, which would let any allowlisted caller
+ * read someone else's plan if the app ever grows real users.
+ */
+function planDocumentOwner() {
+  return process.env.PLAN_USER_ID || 'default';
 }
 
 module.exports = {
@@ -122,5 +145,6 @@ module.exports = {
   estimateCostUsd,
   providerConfigured,
   resolveProvider,
-  allowedEmails
+  allowedEmails,
+  planDocumentOwner
 };

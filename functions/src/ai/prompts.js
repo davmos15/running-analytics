@@ -134,7 +134,7 @@ function renderWorkoutFocus(context) {
     .join('\n');
 
   return compact([
-    'SURROUNDING WEEK (>> marks the day you are writing):',
+    'SURROUNDING DAYS (>> marks the day you are writing):',
     surrounding || '  no plan context available',
     'ACTUALLY COMPLETED IN THE LAST 3 DAYS:',
     completed || '  nothing logged',

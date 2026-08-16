@@ -174,29 +174,43 @@ function fitnessSnapshot(activities, hrSettings, now) {
   return { ctl: latest.ctl, atl: latest.atl, tsb: latest.tsb, form: formStatus(latest.tsb) };
 }
 
-/** The seven days of the focus week, marking the day being written. */
-function surroundingWeek({ plan, focus, availableDays }) {
-  const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
-  const week = (plan?.weeks || []).find((w) => w.weekNumber === focus.weekNumber);
-  if (!week) return { days: [], weekTotalKm: null, phase: null };
+const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 
-  const focusIndex = DAYS.indexOf(focus.dayName);
+/**
+ * The three days either side of the day being written.
+ *
+ * This crosses plan-week boundaries on purpose. A calendar-week view would show
+ * a Monday workout nothing before it, and "hard intervals the morning after
+ * Sunday's long run" is precisely the mistake this context exists to prevent.
+ */
+function surroundingWeek({ plan, focus, availableDays }) {
+  const focusWeek = (plan?.weeks || []).find((w) => w.weekNumber === focus.weekNumber);
+  if (!focusWeek) return { days: [], weekTotalKm: null, phase: null };
+
+  const weeks = plan?.weeks || [];
+  const focusIndex = WEEKDAYS.indexOf(focus.dayName);
   const focusDate = new Date(`${focus.date}T00:00:00Z`);
 
-  const days = DAYS.map((day, index) => {
-    const run = (week.runs || []).find((r) => r.day === day);
-    const date = new Date(focusDate.getTime() + (index - focusIndex) * DAY_MS);
-    return {
+  const days = [];
+  for (let offset = -3; offset <= 3; offset += 1) {
+    const absolute = focusIndex + offset;
+    const weekShift = Math.floor(absolute / 7);
+    const day = WEEKDAYS[((absolute % 7) + 7) % 7];
+    const week = weeks.find((w) => w.weekNumber === focus.weekNumber + weekShift);
+    const run = week ? (week.runs || []).find((r) => r.day === day) : null;
+
+    days.push({
       day,
-      date: isoDate(date),
+      date: isoDate(new Date(focusDate.getTime() + offset * DAY_MS)),
       type: run ? run.type : null,
       distance: run ? run.distance : null,
-      isFocus: day === focus.dayName,
+      weekTotalKm: week ? week.totalKm : null,
+      isFocus: offset === 0,
       available: availableDays ? availableDays.includes(day) : true
-    };
-  });
+    });
+  }
 
-  return { days, weekTotalKm: week.totalKm, phase: week.phase };
+  return { days, weekTotalKm: focusWeek.totalKm, phase: focusWeek.phase };
 }
 
 /** What the athlete actually ran in the last three days. */

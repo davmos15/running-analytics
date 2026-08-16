@@ -82,3 +82,19 @@ npm install
 npm test                      # unit tests, no network, no credentials needed
 npm run serve                 # emulator
 ```
+
+### Verifying the providers for real
+
+Unit tests stub the model. To confirm the configured model IDs are current, that
+structured output really does come back schema-valid, and what a call actually
+costs:
+
+```bash
+cd functions
+GEMINI_API_KEY=... ANTHROPIC_API_KEY=... npm run verify:providers
+```
+
+It generates one real workout per configured provider and prints the tokens,
+estimated cost and the resulting session. It also lists the Gemini Flash models
+your key can use and flags a mismatch with `GEMINI_MODEL`, so the ID can be
+pinned from the live list rather than from documentation.

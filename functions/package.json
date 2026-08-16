@@ -11,7 +11,8 @@
     "shell": "firebase functions:shell",
     "deploy": "firebase deploy --only functions",
     "logs": "firebase functions:log",
-    "test": "node --test"
+    "test": "node --test",
+    "verify:providers": "node scripts/verify-providers.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.117.1",

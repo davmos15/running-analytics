@@ -132,6 +132,34 @@ test('fitnessSnapshot registers fatigue after a hard block', () => {
 
 // --- workout-only context ---------------------------------------------------
 
+test('surroundingWeek reaches into the previous plan week for a Monday focus', () => {
+  const plan = {
+    weeks: [
+      {
+        weekNumber: 2,
+        phase: 'build',
+        totalKm: 44,
+        runs: [{ day: 'Sunday', type: 'Long Run', distance: 20, description: 'Long.' }]
+      },
+      ...PLAN.weeks
+    ]
+  };
+
+  const result = surroundingWeek({
+    plan,
+    focus: { date: '2026-08-17', dayName: 'Monday', weekNumber: 3 },
+    availableDays: CONFIG.availableDays
+  });
+
+  const previousSunday = result.days.find((d) => d.date === '2026-08-16');
+  assert.strictEqual(previousSunday.day, 'Sunday');
+  assert.strictEqual(
+    previousSunday.type,
+    'Long Run',
+    'a Monday workout must be able to see the long run it follows'
+  );
+});
+
 test('surroundingWeek marks the focus day and dates the rest of the week around it', () => {
   const result = surroundingWeek({
     plan: PLAN,
