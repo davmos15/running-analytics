@@ -56,6 +56,10 @@ function line(label, value) {
   return value === null || value === undefined || value === '' ? null : `${label}: ${value}`;
 }
 
+/**
+ * Join non-empty lines. Blank spacer lines are dropped deliberately — the
+ * section headings carry the structure, and every newline is a token.
+ */
 function compact(parts) {
   return parts.filter(Boolean).join('\n');
 }
@@ -69,12 +73,16 @@ function renderContext(context) {
   const cfg = c.config || {};
   const fit = c.fitness || {};
 
-  const weekRows = (c.weeks || [])
-    .map(
-      (w) =>
-        `  ${w.weekStart}  ${String(w.km).padStart(5)}km  ${w.runs} runs  avg ${w.avgPace || 'n/a'}/km  longest ${w.longest}km`
-    )
-    .join('\n');
+  const loggedWeeks = c.weeks || [];
+  // Eight rows of zeroes say the same thing as one line, for eight times the tokens.
+  const weekRows = loggedWeeks.some((w) => w.runs > 0)
+    ? loggedWeeks
+        .map(
+          (w) =>
+            `  ${w.weekStart}  ${String(w.km).padStart(5)}km  ${w.runs} runs  avg ${w.avgPace || 'n/a'}/km  longest ${w.longest}km`
+        )
+        .join('\n')
+    : '';
 
   const pbRows = (c.personalBests || [])
     .map((pb) => `  ${pb.distance}: ${pb.time}${pb.date ? ` (${pb.date})` : ''}`)
@@ -82,10 +90,8 @@ function renderContext(context) {
 
   return compact([
     `Today: ${c.today}`,
-    '',
     'LAST 8 WEEKS (most recent last):',
     weekRows || '  no logged runs',
-    '',
     'CURRENT FITNESS:',
     compact([
       line('  CTL (chronic load / fitness)', fit.ctl),
@@ -94,10 +100,8 @@ function renderContext(context) {
       line('  Form', fit.form),
       line('  VDOT', fit.vdot ? `${fit.vdot} (confidence ${Math.round((fit.vdotConfidence || 0) * 100)}%)` : 'not established')
     ]),
-    '',
     'RECENT PERSONAL BESTS:',
     pbRows || '  none recorded at standard distances',
-    '',
     'PLAN CONFIG:',
     compact([
       line('  Race date', cfg.raceDate),
@@ -109,7 +113,7 @@ function renderContext(context) {
       line('  Long run day', cfg.longRunDay)
     ]),
     c.dataQuality
-      ? `\nDATA QUALITY:\n  ${c.dataQuality.activityCount} runs over ${c.dataQuality.weeksOfData} weeks; heart rate ${c.dataQuality.hasHeartRate ? 'available' : 'missing (load metrics are unreliable)'}`
+      ? `DATA QUALITY:\n  ${c.dataQuality.activityCount} runs logged in the last 6 months; training recorded in ${c.dataQuality.weeksOfData} of the last 8 weeks; heart rate ${c.dataQuality.hasHeartRate ? 'available' : 'missing, so load metrics above are unreliable'}`
       : null
   ]);
 }
@@ -130,13 +134,10 @@ function renderWorkoutFocus(context) {
     .join('\n');
 
   return compact([
-    '',
     'SURROUNDING WEEK (>> marks the day you are writing):',
     surrounding || '  no plan context available',
-    '',
     'ACTUALLY COMPLETED IN THE LAST 3 DAYS:',
     completed || '  nothing logged',
-    '',
     compact([
       line('Week number in plan', focus.weekNumber),
       line('Training phase', focus.phase),
@@ -151,9 +152,7 @@ function buildWorkoutUserPrompt(context) {
   return compact([
     renderContext(context),
     renderWorkoutFocus(context),
-    '',
     `TASK: Write the single workout for ${focus.dayName} ${focus.date}.`,
-    '',
     'It must fit the surrounding week: do not place a hard session the day before or',
     'the day after another hard session, and keep the week\'s total near the planned volume.',
     `Use one of these values for "type": ${WORKOUT_TYPES.join(', ')}.`,
@@ -170,16 +169,13 @@ function buildPlanUserPrompt(context) {
   const cfg = context.config || {};
   return compact([
     renderContext(context),
-    '',
     `TASK: Write a complete ${cfg.weeksUntilRace}-week training plan, week 1 starting this week,`,
     `finishing with the race on ${cfg.raceDate}.`,
-    '',
     `Produce exactly ${cfg.weeksUntilRace} weeks, numbered 1 to ${cfg.weeksUntilRace}.`,
     `Each week needs "phase" (base, build, peak or taper), "totalKm", and "runs".`,
     `Schedule exactly ${cfg.runsPerWeek} runs per week, only on these days: ${(cfg.availableDays || []).join(', ')}.`,
     `The long run goes on ${cfg.longRunDay}.`,
     `Use one of these values for "type": ${WORKOUT_TYPES.join(', ')}.`,
-    '',
     'Do not include segments or paces — those are derived afterwards from the',
     'distances and workout types you choose. Put the intent in "description", and',
     'use "notes" only where a week needs explanation (a down week, a fatigue',
