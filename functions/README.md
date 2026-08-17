@@ -22,6 +22,13 @@ rejected with `unauthenticated`; authenticated but non-allowlisted calls with
 
 Deploying functions requires the project to be on the **Blaze** plan.
 
+> **The LLM keys do not go in GitHub Actions secrets.** They live in Google
+> Secret Manager. CI never sees their values — it only deploys code that
+> references them by name. Putting them in GitHub as well would be a second
+> copy of a secret to leak and rotate, for no benefit. (The `REACT_APP_*`
+> Firebase config is different: it is compiled into the browser bundle, so it
+> genuinely does need to be available at build time.)
+
 ```bash
 # At least one provider key. Configure only the ones you intend to use.
 firebase functions:secrets:set GEMINI_API_KEY

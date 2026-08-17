@@ -34,12 +34,6 @@ jobs:
         REACT_APP_FIREBASE_APP_ID: ${{ secrets.APPID }}
       run: npm run build
 
-    # Cloud Functions hold the LLM API keys — the browser bundle never sees them.
-    # Keys live in Secret Manager and are set once, out of band:
-    #   firebase functions:secrets:set ANTHROPIC_API_KEY
-    #   firebase functions:secrets:set GEMINI_API_KEY
-    #   firebase functions:secrets:set AI_ALLOWED_EMAILS
-    # Deploying functions requires the project to be on the Blaze plan.
     - name: Install functions dependencies
       working-directory: functions
       run: npm ci
@@ -51,7 +45,28 @@ jobs:
     - name: Install Firebase CLI
       run: npm install -g firebase-tools
 
-    - name: Deploy to Firebase
+    # Hosting and Firestore rules deploy on every push, as they always have.
+    - name: Deploy hosting and Firestore
       env:
         FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
-      run: firebase deploy --only hosting,functions,firestore:rules,firestore:indexes --project strava-analytics-b9293
+      run: firebase deploy --only hosting,firestore:rules,firestore:indexes --project strava-analytics-b9293
+
+    # Functions are deployed separately and only once you opt in, because a
+    # functions deploy fails outright until the project is on the Blaze plan and
+    # all three secrets exist in Secret Manager. Bundled into the command above,
+    # that failure would take the site deploy down with it.
+    #
+    # To enable: create the secrets, then set repository variable
+    # DEPLOY_FUNCTIONS to "true" (Settings → Secrets and variables → Actions →
+    # Variables). The LLM API keys themselves never belong in GitHub — they live
+    # in Secret Manager, and this job only deploys code that references them by
+    # name.
+    #
+    #   firebase functions:secrets:set GEMINI_API_KEY
+    #   firebase functions:secrets:set ANTHROPIC_API_KEY   # `unset` if unused
+    #   firebase functions:secrets:set AI_ALLOWED_EMAILS
+    - name: Deploy functions
+      if: vars.DEPLOY_FUNCTIONS == 'true'
+      env:
+        FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
+      run: firebase deploy --only functions --project strava-analytics-b9293
