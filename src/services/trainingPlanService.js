@@ -884,11 +884,16 @@ class TrainingPlanService {
     try {
       // Single-user app: training plans are stored under a fixed user key.
       const userId = 'default';
-      
+
+      // A plan loaded from Firestore carries its document id. Reuse it so that
+      // editing a single day updates the plan in place — otherwise every
+      // regeneration would leave another orphaned plan document behind.
+      const { id, ...planData } = plan;
+      const planId = id || `plan_${Date.now()}`;
+
       // Sanitize the plan to remove undefined values
-      const sanitizedPlan = this.sanitizeForFirebase(plan);
-      
-      const planId = `plan_${Date.now()}`;
+      const sanitizedPlan = this.sanitizeForFirebase(planData);
+
       await firebaseService.saveTrainingPlan(userId, planId, sanitizedPlan);
       return planId;
     } catch (error) {

@@ -1,8 +1,19 @@
 import React, { useState, useEffect } from 'react';
-import { Calendar, Target, Download, Play, ChevronRight, Clock, Trash2, FileText, TrendingUp, Edit3, AlertTriangle } from 'lucide-react';
+import { Calendar, Target, Download, Play, ChevronRight, Clock, Trash2, FileText, TrendingUp, Edit3, AlertTriangle, Sparkles, RotateCcw, Undo2, Info } from 'lucide-react';
 import trainingPlanService from '../../services/trainingPlanService';
 import predictionService from '../../services/predictionService';
+import aiPlanService from '../../services/aiPlanService';
+import authService from '../../services/authService';
 import LoadingSpinner from '../common/LoadingSpinner';
+import {
+  WEEKDAYS,
+  configFromPlan,
+  resolveFocus,
+  dateForDay,
+  isToday,
+  applyWorkoutToPlan,
+  restoreWorkoutInPlan
+} from '../../utils/planUtils';
 
 const TrainingPlanPage = () => {
   const [showPlanForm, setShowPlanForm] = useState(false);
@@ -12,6 +23,12 @@ const TrainingPlanPage = () => {
   const [error, setError] = useState(null);
   const [goalSuggestion, setGoalSuggestion] = useState(null);
   const [suggestionConfidence, setSuggestionConfidence] = useState(0);
+  // Per-day AI generation state, keyed by `${weekNumber}-${dayName}` so a
+  // spinner or an error only ever affects the day it belongs to.
+  const [generatingDay, setGeneratingDay] = useState(null);
+  const [dayErrors, setDayErrors] = useState({});
+  const [undoableDays, setUndoableDays] = useState({});
+  const [isSignedIn, setIsSignedIn] = useState(false);
   
   // Form state
   const [planConfig, setPlanConfig] = useState({
@@ -61,6 +78,8 @@ const TrainingPlanPage = () => {
     loadSavedPlan();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => authService.onAuthChange((user) => setIsSignedIn(Boolean(user))), []);
 
   // Load goal suggestions when race distance changes
   useEffect(() => {
@@ -191,6 +210,70 @@ const TrainingPlanPage = () => {
     }
   };
 
+  const dayKey = (weekNumber, dayName) => `${weekNumber}-${dayName}`;
+
+  /**
+   * Generate or regenerate one day.
+   *
+   * The previous workout is kept in component state so an unwanted result can
+   * be reverted without another round trip.
+   */
+  const handleGenerateDay = async (week, dayName) => {
+    const key = dayKey(week.weekNumber, dayName);
+    const focus = resolveFocus(week, dayName);
+
+    if (!focus) {
+      setDayErrors((errors) => ({ ...errors, [key]: 'Could not work out the date for that day.' }));
+      return;
+    }
+
+    setGeneratingDay(key);
+    setDayErrors((errors) => ({ ...errors, [key]: null }));
+
+    try {
+      const { workout } = await aiPlanService.generateWorkout({
+        config: configFromPlan(currentPlan),
+        focus
+      });
+
+      const previousRun = (week.runs || []).find((run) => run.day === dayName) || null;
+      const updatedPlan = applyWorkoutToPlan(currentPlan, week.weekNumber, workout);
+
+      setUndoableDays((undoable) => ({ ...undoable, [key]: { previousRun, weekNumber: week.weekNumber, dayName } }));
+      setCurrentPlan(updatedPlan);
+      await trainingPlanService.saveTrainingPlan(updatedPlan);
+    } catch (err) {
+      setDayErrors((errors) => ({
+        ...errors,
+        [key]:
+          err.reason === 'not-configured'
+            ? 'AI generation is not configured for this app.'
+            : err.message || 'Generation failed.'
+      }));
+    } finally {
+      setGeneratingDay(null);
+    }
+  };
+
+  const handleUndoDay = async (key) => {
+    const undo = undoableDays[key];
+    if (!undo) return;
+
+    const revertedPlan = restoreWorkoutInPlan(currentPlan, undo.weekNumber, undo.dayName, undo.previousRun);
+    setCurrentPlan(revertedPlan);
+    setUndoableDays((undoable) => {
+      const next = { ...undoable };
+      delete next[key];
+      return next;
+    });
+
+    try {
+      await trainingPlanService.saveTrainingPlan(revertedPlan);
+    } catch (err) {
+      setDayErrors((errors) => ({ ...errors, [key]: 'Reverted here, but saving that change failed.' }));
+    }
+  };
+
   const handleDeletePlan = async () => {
     if (window.confirm('Are you sure you want to delete your training plan?')) {
       try {
@@ -303,6 +386,10 @@ const TrainingPlanPage = () => {
     
     return result.trim();
   };
+
+  // Derived from the stored plan so that plans created before availableDays
+  // were persisted still know which days are trainable.
+  const aiConfig = currentPlan ? configFromPlan(currentPlan) : { availableDays: [] };
 
   if (isLoading) {
     return (
@@ -617,11 +704,24 @@ const TrainingPlanPage = () => {
                   Your Training Plan
                 </h2>
                 <p className="text-slate-300">
-                  {currentPlan.metadata.totalWeeks} weeks • {currentPlan.metadata.runsPerWeek} runs/week • 
-                  {currentPlan.metadata.goalType === 'time' ? 
-                    ` Goal: ${Math.floor(currentPlan.metadata.goalTime / 60)}:${String(currentPlan.metadata.goalTime % 60).padStart(2, '0')}` : 
+                  {currentPlan.metadata.totalWeeks} weeks • {currentPlan.metadata.runsPerWeek} runs/week •
+                  {currentPlan.metadata.goalType === 'time' ?
+                    ` Goal: ${Math.floor(currentPlan.metadata.goalTime / 60)}:${String(currentPlan.metadata.goalTime % 60).padStart(2, '0')}` :
                     ' Goal: Complete the race'}
                 </p>
+                {currentPlan.metadata.source === 'llm' ? (
+                  <span
+                    className="inline-flex items-center gap-1 mt-2 text-xs px-2 py-1 rounded bg-purple-500/20 text-purple-300"
+                    title={currentPlan.metadata.model ? `Model: ${currentPlan.metadata.model}` : undefined}
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    Built by {currentPlan.metadata.provider === 'claude' ? 'Claude' : 'Gemini'}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 mt-2 text-xs px-2 py-1 rounded bg-slate-600/40 text-slate-300">
+                    Standard plan
+                  </span>
+                )}
               </div>
               <div className="flex flex-wrap gap-2">
                 <button
@@ -673,6 +773,18 @@ const TrainingPlanPage = () => {
                 </div>
               </div>
             )}
+
+            {/* Disclaimer */}
+            <div className="mb-6 p-3 rounded-lg bg-slate-700/30 border border-slate-600/50">
+              <div className="flex items-start gap-2">
+                <Info className="w-4 h-4 mt-0.5 flex-shrink-0 text-slate-400" />
+                <p className="text-xs text-slate-400">
+                  Generated plans are not personalised medical or coaching advice. They are produced
+                  automatically from your training data and can get things wrong. Adjust for how you
+                  actually feel, and see a professional for injuries or medical concerns.
+                </p>
+              </div>
+            </div>
 
             {/* Phase Overview */}
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
@@ -741,41 +853,131 @@ const TrainingPlanPage = () => {
                       
                       {/* Expandable Week Details */}
                       <tr id={`week-${week.weekNumber}-details`} className="hidden">
-                        <td colSpan="5" className="p-4 bg-slate-800/30">
+                        <td colSpan="5" className="p-3 sm:p-4 bg-slate-800/30">
                           <div className="space-y-3">
-                            {week.runs.map((run, runIndex) => (
-                              <div key={runIndex} className="flex items-start space-x-4">
-                                <div className="w-24 text-sm font-medium text-slate-400">
-                                  {run.day}
-                                </div>
-                                <div className="flex-1">
-                                  {run.type === 'Rest Day' ? (
-                                    <div className="text-slate-500">Rest Day</div>
-                                  ) : (
-                                    <>
-                                      <div className="text-white font-medium">
-                                        {run.type} - {run.distance.toFixed(1)}km
+                            {WEEKDAYS.map((dayName) => {
+                              const run = (week.runs || []).find((r) => r.day === dayName);
+                              const key = dayKey(week.weekNumber, dayName);
+                              const date = dateForDay(week, dayName);
+                              const isAvailableDay = aiConfig.availableDays.includes(dayName);
+                              const isGenerating = generatingDay === key;
+                              const canGenerate = Boolean(run) || isAvailableDay;
+
+                              return (
+                                <div
+                                  key={dayName}
+                                  className={`rounded-lg p-3 ${isToday(date) ? 'bg-orange-500/10 ring-1 ring-orange-500/30' : 'bg-slate-900/30'}`}
+                                >
+                                  <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
+                                    <div className="flex-1 min-w-0">
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <span className="text-sm font-medium text-slate-300">{dayName}</span>
+                                        {date && (
+                                          <span className="text-xs text-slate-500">
+                                            {date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
+                                          </span>
+                                        )}
+                                        {isToday(date) && (
+                                          <span className="text-xs px-1.5 py-0.5 rounded bg-orange-500/20 text-orange-300">
+                                            Today
+                                          </span>
+                                        )}
+                                        {run?.source === 'llm' && (
+                                          <span
+                                            className="text-xs px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 flex items-center gap-1"
+                                            title={`Generated by ${run.provider || 'AI'}${run.model ? ` (${run.model})` : ''}`}
+                                          >
+                                            <Sparkles className="w-3 h-3" />
+                                            AI
+                                          </span>
+                                        )}
                                       </div>
-                                      <div className="text-sm text-slate-400 mt-1">
-                                        {run.description}
-                                      </div>
-                                      {run.segments.length > 0 && (
-                                        <div className="mt-2 space-y-1">
-                                          {run.segments.map((segment, segIndex) => (
-                                            <div key={segIndex} className="text-xs text-slate-500">
-                                              • {segment.type}: {segment.distance.toFixed(1)}km @ {segment.pace}/km
-                                            </div>
-                                          ))}
+
+                                      {!run ? (
+                                        <div className="text-slate-500 text-sm mt-1">
+                                          {isAvailableDay ? 'No run scheduled' : 'Rest day'}
                                         </div>
+                                      ) : run.type === 'Rest Day' ? (
+                                        <div className="text-slate-500 text-sm mt-1">Rest Day</div>
+                                      ) : (
+                                        <>
+                                          <div className="text-white font-medium mt-1">
+                                            {run.type} - {(run.distance || 0).toFixed(1)}km
+                                          </div>
+                                          <div className="text-sm text-slate-400 mt-1">{run.description}</div>
+                                          {run.segments?.length > 0 && (
+                                            <div className="mt-2 space-y-1">
+                                              {run.segments.map((segment, segIndex) => (
+                                                <div key={segIndex} className="text-xs text-slate-500">
+                                                  • {segment.type}: {(segment.distance || 0).toFixed(1)}km @{' '}
+                                                  {segment.paceRange
+                                                    ? `${segment.paceRange.min}–${segment.paceRange.max}`
+                                                    : segment.pace}
+                                                  /km
+                                                </div>
+                                              ))}
+                                            </div>
+                                          )}
+                                          {run.notes && (
+                                            <div className="text-xs text-slate-400 mt-2 italic">{run.notes}</div>
+                                          )}
+                                          <div className="text-xs text-slate-400 mt-2">
+                                            Estimated Time: {calculateRunTime(run)}
+                                          </div>
+                                        </>
                                       )}
-                                      <div className="text-xs text-slate-400 mt-2">
-                                        Estimated Time: {calculateRunTime(run)}
+                                    </div>
+
+                                    {canGenerate && (
+                                      <div className="flex items-center gap-2 flex-shrink-0">
+                                        {undoableDays[key] && !isGenerating && (
+                                          <button
+                                            onClick={() => handleUndoDay(key)}
+                                            className="px-2 py-1.5 athletic-button-secondary text-slate-300 rounded-lg text-xs flex items-center gap-1"
+                                            title="Undo this generation"
+                                          >
+                                            <Undo2 className="w-3 h-3" />
+                                            <span>Undo</span>
+                                          </button>
+                                        )}
+                                        <button
+                                          onClick={() => handleGenerateDay(week, dayName)}
+                                          disabled={isGenerating}
+                                          className="px-2 py-1.5 athletic-button-secondary text-slate-300 rounded-lg text-xs flex items-center gap-1 disabled:opacity-60"
+                                          title={
+                                            isSignedIn
+                                              ? 'Generate this workout with the AI coach'
+                                              : 'Sign in on the Settings page to use AI generation'
+                                          }
+                                        >
+                                          {isGenerating ? (
+                                            <>
+                                              <LoadingSpinner size="small" />
+                                              <span>Generating…</span>
+                                            </>
+                                          ) : (
+                                            <>
+                                              {run ? (
+                                                <RotateCcw className="w-3 h-3" />
+                                              ) : (
+                                                <Sparkles className="w-3 h-3" />
+                                              )}
+                                              <span>{run ? 'Regenerate' : 'Generate'}</span>
+                                            </>
+                                          )}
+                                        </button>
                                       </div>
-                                    </>
+                                    )}
+                                  </div>
+
+                                  {dayErrors[key] && (
+                                    <div className="mt-2 text-xs text-red-300 bg-red-500/10 border border-red-500/30 rounded p-2">
+                                      {dayErrors[key]}
+                                    </div>
                                   )}
                                 </div>
-                              </div>
-                            ))}
+                              );
+                            })}
                           </div>
                         </td>
                       </tr>
