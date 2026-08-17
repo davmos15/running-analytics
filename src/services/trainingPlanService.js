@@ -118,7 +118,10 @@ class TrainingPlanService {
         totalWeeks: weeks,
         runsPerWeek,
         createdAt: new Date().toISOString(),
-        feasibility: this.assessFeasibility(weeks, raceDistance, userData)
+        feasibility: this.assessFeasibility(weeks, raceDistance, userData),
+        // Distinguishes these from LLM-generated plans in the UI. Plans saved
+        // before this field existed simply lack it and render as standard.
+        source: 'rule-based'
       },
       weeks: []
     };
@@ -264,6 +267,101 @@ class TrainingPlanService {
       description,
       segments
     };
+  }
+
+  /**
+   * Pick the segment breakdown for a workout type.
+   *
+   * Shared by the rule-based generator and by LLM-generated plans. The model
+   * chooses the workout and the distance; the segment structure and paces are
+   * derived here so that both kinds of plan produce the same shape, and so a
+   * long plan does not have to spend output tokens restating every interval.
+   */
+  generateSegmentsForType(workoutType, distance, paces, phase) {
+    if (!distance || distance <= 0) return [];
+
+    switch (workoutType) {
+      case this.workoutTypes.LONG:
+        return this.generateLongRunSegments(distance, paces);
+      case this.workoutTypes.TEMPO:
+        return this.generateTempoSegments(distance, paces);
+      case this.workoutTypes.INTERVALS:
+        return this.generateIntervalSegments(distance, paces, phase);
+      case this.workoutTypes.FARTLEK:
+        return this.generateFartlekSegments(distance, paces);
+      case this.workoutTypes.RACE_PACE:
+        return this.generateRacePaceSegments(distance, paces);
+      case this.workoutTypes.PROGRESSION:
+        return this.generateProgressionSegments(distance, paces);
+      case this.workoutTypes.HILLS:
+        return this.generateHillSegments(distance, paces);
+      case this.workoutTypes.RECOVERY:
+        return this.generateRecoverySegments(distance, paces);
+      case this.workoutTypes.REST:
+        return [];
+      case this.workoutTypes.CROSS_TRAINING:
+        return [{ type: 'Cross Training', distance, pace: paces.recovery }];
+      default:
+        return this.generateEasySegments(distance, paces);
+    }
+  }
+
+  /**
+   * Assemble a full plan document from the compact weeks an LLM returned.
+   *
+   * The model supplies the periodisation, workout selection and distances. Week
+   * start dates, segment breakdowns and the feasibility assessment are computed
+   * here by the same code the rule-based generator uses, so the stored document
+   * is identical in shape to every plan already in Firestore and the CSV, PDF
+   * and progress-update paths keep working untouched.
+   */
+  async buildPlanFromLlm(planConfig, llmResponse) {
+    const { raceDate, raceDistance, goalType, goalTime, runsPerWeek, availableDays, longRunDay } = planConfig;
+
+    const userData = await this.analyzeUserCapabilities();
+    const paces = this.calculateTrainingPaces(raceDistance, goalType, goalTime, userData);
+
+    const weeks = llmResponse.plan.weeks.map((week) => ({
+      weekNumber: week.weekNumber,
+      startDate: this.getWeekStartDate(week.weekNumber),
+      phase: week.phase,
+      totalKm: week.totalKm,
+      ...(week.notes ? { notes: week.notes } : {}),
+      runs: week.runs.map((run) => ({
+        day: run.day,
+        type: run.type,
+        distance: run.distance,
+        description: run.description,
+        ...(run.notes ? { notes: run.notes } : {}),
+        segments: this.generateSegmentsForType(run.type, run.distance, paces, week.phase),
+        source: 'llm'
+      }))
+    }));
+
+    const plan = {
+      metadata: {
+        raceDistance,
+        goalType,
+        totalWeeks: weeks.length,
+        runsPerWeek,
+        createdAt: new Date().toISOString(),
+        feasibility: this.assessFeasibility(weeks.length, raceDistance, userData),
+        raceDate,
+        availableDays,
+        longRunDay,
+        source: 'llm',
+        provider: llmResponse.provider,
+        model: llmResponse.model,
+        generatedAt: llmResponse.plan.generatedAt
+      },
+      weeks
+    };
+
+    if (goalTime !== undefined && goalTime !== null) {
+      plan.metadata.goalTime = goalTime;
+    }
+
+    return plan;
   }
 
   /**

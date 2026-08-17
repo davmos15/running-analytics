@@ -29,6 +29,9 @@ const TrainingPlanPage = () => {
   const [dayErrors, setDayErrors] = useState({});
   const [undoableDays, setUndoableDays] = useState({});
   const [isSignedIn, setIsSignedIn] = useState(false);
+  // Explains a silent-looking outcome: the AI was asked but the standard
+  // generator produced the plan you are looking at.
+  const [planNotice, setPlanNotice] = useState(null);
   
   // Form state
   const [planConfig, setPlanConfig] = useState({
@@ -158,9 +161,36 @@ const TrainingPlanPage = () => {
     setPlanConfig({ ...planConfig, availableDays: days });
   };
 
+  /**
+   * Build the plan with the AI coach, falling back to the rule-based generator.
+   *
+   * The fallback is unconditional: whatever goes wrong, the athlete still ends
+   * up with a usable plan. What changes is whether they are told why. Having no
+   * AI configured, or not being signed in, are supported ways to run the app
+   * and pass silently; a rate limit or a provider outage is worth explaining.
+   */
+  const generatePlanWithFallback = async (configWithTime, weeksUntilRace) => {
+    if (!aiPlanService.isSignedIn()) {
+      return trainingPlanService.generateTrainingPlan(configWithTime);
+    }
+
+    try {
+      const response = await aiPlanService.generateTrainingPlan({
+        config: { ...configWithTime, weeksUntilRace }
+      });
+      return await trainingPlanService.buildPlanFromLlm(configWithTime, response);
+    } catch (err) {
+      if (err.reason !== 'not-configured') {
+        setPlanNotice(`${err.message} This plan was built with the standard generator instead.`);
+      }
+      return trainingPlanService.generateTrainingPlan(configWithTime);
+    }
+  };
+
   const handleGeneratePlan = async () => {
     setIsGenerating(true);
     setError(null);
+    setPlanNotice(null);
     
     try {
       // Validate inputs
@@ -195,12 +225,22 @@ const TrainingPlanPage = () => {
         configWithTime.goalTime = (parseInt(planConfig.goalTimeHours || 0) * 60) + parseInt(planConfig.goalTimeMinutes || 0);
       }
       // Don't add goalTime property if it's not a time goal
-      
-      const plan = await trainingPlanService.generateTrainingPlan(configWithTime);
-      
+
+      // Check the plan length before spending a call: the AI is bound by the
+      // same 4-24 week limits and there is no point burning quota to be told so.
+      const weeksUntilRace = trainingPlanService.calculateWeeksUntilRace(configWithTime.raceDate);
+      if (weeksUntilRace < 4) {
+        throw new Error('Need at least 4 weeks to create a training plan');
+      }
+      if (weeksUntilRace > 24) {
+        throw new Error('Plan is limited to 24 weeks maximum');
+      }
+
+      const plan = await generatePlanWithFallback(configWithTime, weeksUntilRace);
+
       // Save plan to Firebase
       await trainingPlanService.saveTrainingPlan(plan);
-      
+
       setCurrentPlan(plan);
       setShowPlanForm(false);
     } catch (err) {
@@ -770,6 +810,25 @@ const TrainingPlanPage = () => {
                 <div className="flex items-start gap-2">
                   <AlertTriangle className="w-5 h-5 mt-0.5 flex-shrink-0" />
                   <p className="text-sm">{currentPlan.metadata.feasibility.message}</p>
+                </div>
+              </div>
+            )}
+
+            {/* AI fallback notice */}
+            {planNotice && (
+              <div className="mb-6 p-3 rounded-lg bg-amber-500/10 border border-amber-500/30">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 mt-0.5 flex-shrink-0 text-amber-400" />
+                    <p className="text-sm text-amber-300">{planNotice}</p>
+                  </div>
+                  <button
+                    onClick={() => setPlanNotice(null)}
+                    className="text-amber-400 hover:text-amber-300 text-sm flex-shrink-0"
+                    aria-label="Dismiss"
+                  >
+                    ✕
+                  </button>
                 </div>
               </div>
             )}
