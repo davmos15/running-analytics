@@ -10,10 +10,23 @@ A comprehensive running performance analyzer with AI-powered race predictions, a
 
 ## 🏃‍♂️ Features
 
-### 🗓️ AI-Powered Training Plan Creator
+### 🤖 LLM Coach (Gemini or Claude)
+- **Whole-Plan Generation**: A real language model builds the periodised plan from your actual Strava/Garmin history — weekly volumes, workout selection, progression and taper
+- **Single-Day Generation**: Generate or regenerate any one day from the plan view, with the surrounding week's load taken into account so you never get intervals the morning after a long run
+- **Switchable Providers**: Choose free-tier Google Gemini or paid Claude Haiku from Settings — a Firestore setting, not a rebuild
+- **Keys Stay Server-Side**: All model calls run in Cloud Functions. No API key is ever present in the browser bundle
+- **Always Falls Back**: If the model is unavailable, over quota, or returns anything that fails validation, the rule-based generator produces the plan instead. With no key configured at all, the app behaves exactly as it did before
+- **Cost Controls**: Compact ~1,500-token context, per-user rate limits, and per-call cost logging visible in Settings
+
+See [`functions/README.md`](functions/README.md) for setup.
+
+### 🗓️ Rule-Based Training Plan Creator
+The original deterministic generator. It is not a language model — it is a heuristic
+engine — and it remains the fallback whenever the LLM path is unavailable.
+
 - **Personalized Training Plans**: Generate custom training plans based on your race goals and fitness history
 - **Smart Plan Configuration**: Set race date, distance, goal type (completion/time), runs per week, and available days
-- **Intelligent Periodization**: AI analyzes your training history to create base → build → peak → taper phases
+- **Intelligent Periodization**: Analyzes your training history to create base → build → peak → taper phases
 - **Comprehensive Workout Types**: Easy runs, tempo, intervals, fartlek, race pace, progression runs, hill repeats
 - **Firebase Persistence**: Plans are automatically saved and persist until manually deleted
 - **Adaptive Plan Updates**: Plans intelligently adjust based on current progress and time until race
@@ -181,6 +194,28 @@ A comprehensive running performance analyzer with AI-powered race predictions, a
 3. Get your Firebase configuration
 4. Update your `.env` file with the credentials
 
+### AI Coach Setup (optional)
+
+The LLM features need Cloud Functions, which need the Blaze plan. Skip this
+entirely and the app works exactly as before, using the rule-based generator.
+
+1. Enable **Google** sign-in under Authentication → Sign-in method, and add your
+   hosting domain under Authorized domains
+2. Store the keys in Secret Manager — never in `.env`:
+
+```bash
+firebase functions:secrets:set GEMINI_API_KEY
+firebase functions:secrets:set ANTHROPIC_API_KEY   # set to `unset` if unused
+firebase functions:secrets:set AI_ALLOWED_EMAILS   # comma-separated allowlist
+firebase deploy --only functions,firestore
+```
+
+3. Confirm the models really work: `cd functions && npm run verify:providers`
+4. Set a hard monthly spend cap in the Anthropic console. Rate limits reduce
+   accidental spend; only billing limits protect against a leaked key.
+
+Full detail in [`functions/README.md`](functions/README.md).
+
 ### Environment Variables
 
 Copy `.env.example` to `.env` and fill in:
@@ -217,7 +252,7 @@ src/
 │   │   ├── PredictionsPage.js      # Race date predictions with dynamic confidence
 │   │   ├── PredictionCard.js       # Individual distance predictions
 │   │   └── ConfidenceIndicator.js  # Prediction confidence display
-│   ├── TrainingPlan/   # AI-powered training plan creator with persistence
+│   ├── TrainingPlan/   # Training plan creator with per-day AI generation
 │   │   └── TrainingPlanPage.js     # Plan configuration, display, and export
 │   ├── Fitness/        # Training load & fitness dashboard
 │   │   └── FitnessDashboard.js     # VDOT, CTL/ATL/TSB charts, recovery status
@@ -229,12 +264,31 @@ src/
 │   ├── firebaseService.js     # Database operations with fixed PB algorithm
 │   ├── syncService.js              # Data synchronization logic
 │   ├── predictionService.js        # Race date-based ML prediction algorithms
-│   ├── trainingPlanService.js      # AI training plan generation with PDF/CSV export
+│   ├── trainingPlanService.js      # Rule-based plan generation, segments, PDF/CSV export
+│   ├── aiPlanService.js            # Calls the LLM Cloud Functions; maps errors to fallbacks
+│   ├── authService.js              # Google sign-in, used only to gate the AI features
 │   └── trainingMetricsService.js   # TRIMP, CTL/ATL/TSB, VDOT, recovery calculations
 ├── hooks/              # Custom React hooks
 │   └── useTrainingMetrics.js  # Training metrics data hook
 ├── utils/              # Utility functions and constants
+│   └── planUtils.js           # Plan calendar maths and plan-shape helpers
 └── styles/             # CSS styling and themes
+
+functions/              # Cloud Functions — hold the LLM API keys
+├── index.js            # generateWorkout and generateTrainingPlan callables
+├── scripts/
+│   └── verify-providers.js  # One real call per provider; lists live model IDs
+└── src/
+    ├── ai/             # Provider abstraction, prompts, schemas, validation pipeline
+    │   ├── provider.js         # Dispatches on the configured provider
+    │   ├── geminiProvider.js   # Free-tier Flash over REST
+    │   ├── claudeProvider.js   # Cheapest Haiku via the Anthropic SDK
+    │   ├── prompts.js          # Coaching system prompt and context rendering
+    │   ├── schemas.js          # Zod schemas plus per-provider JSON Schema
+    │   └── pipeline.js         # Parse, validate, retry once, then give up
+    ├── context/        # Server-built athlete summary (~1,500 tokens)
+    ├── handlers/       # Auth allowlist, validation, the two features
+    └── usage/          # Rate limits and per-call cost logging
 ```
 
 ## 📱 Available Scripts
@@ -262,7 +316,15 @@ src/
    - **Custom Distance Support**: Predictions for any distance with intelligent confidence adjustment
 3. **Enhanced Firebase Integration**: Improved trend analysis using historical prediction data
 
-### AI Training Plan Generation
+### LLM Plan and Workout Generation
+1. **Server-Side Context**: A Cloud Function builds a compact summary from Firestore — 8 weeks of volume/pace/longest run, current CTL/ATL/TSB and VDOT, recent PBs, and your plan config. Raw activity history is never sent to the model
+2. **Coaching Prompt**: A fixed system prompt encodes the coaching rules (80/20 easy/hard, no back-to-back hard days, ~10% weekly progression with down weeks, race-specific taper)
+3. **Structured Output**: The model must return JSON matching a strict schema. The response is parsed, validated, and on failure retried once with the validation error attached
+4. **Validated or Nothing**: A second failure falls back to the rule-based generator. Malformed model output never reaches Firestore or the UI
+5. **Segments Derived Locally**: For full plans the model returns workouts and distances; segment breakdowns, paces and week start dates are computed by the existing generator, so stored plans keep the same shape and the exports keep working
+6. **Metered**: Every call logs provider, model, token counts and estimated cost to the `aiUsage` collection
+
+### Rule-Based Training Plan Generation
 1. **Fitness Assessment**: Analyze recent 90-day training patterns, weekly volume, longest runs, and pace trends
 2. **Intelligent Periodization**: Create base → build → peak → taper phases based on race distance and timeline
 3. **Adaptive Workouts**: Generate varied workout types (easy, tempo, intervals, fartlek, race pace, hills) based on training phase
