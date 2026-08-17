@@ -1,9 +1,18 @@
-import React, { useState, useEffect } from 'react';
-import { Settings as SettingsIcon, Calendar, Database, Plus, X, Globe, ChevronDown, ChevronRight, Columns } from 'lucide-react';
+import React, { useState, useEffect, useCallback } from 'react';
+import { Settings as SettingsIcon, Calendar, Database, Plus, X, Globe, ChevronDown, ChevronRight, Columns, Sparkles, LogIn, LogOut, Heart } from 'lucide-react';
 import firebaseService from '../../services/firebaseService';
+import authService from '../../services/authService';
+import trainingMetricsService from '../../services/trainingMetricsService';
 import { AVAILABLE_COLUMNS, COLUMN_CATEGORIES } from '../../utils/constants';
 import FirebaseQuotaChecker from './FirebaseQuotaChecker';
 import CacheManager from './CacheManager';
+
+const AI_PROVIDERS = [
+  { value: 'gemini', label: 'Google Gemini', detail: 'Free tier' },
+  { value: 'claude', label: 'Claude Haiku', detail: 'Paid, ~$0.02 per plan' }
+];
+
+const DEFAULT_AI_SETTINGS = { aiProvider: 'gemini', restingHR: 60, maxHR: 190, gender: 'male' };
 
 const SettingsWorking = () => {
   const [dateFormat, setDateFormat] = useState('DD MMM YYYY');
@@ -17,6 +26,12 @@ const SettingsWorking = () => {
   const [expandedCategories, setExpandedCategories] = useState({});
   const [isSearchingOldRuns, setIsSearchingOldRuns] = useState(false);
   const [oldRuns, setOldRuns] = useState([]);
+  const [authUser, setAuthUser] = useState(null);
+  const [authError, setAuthError] = useState(null);
+  const [isSigningIn, setIsSigningIn] = useState(false);
+  const [aiSettings, setAiSettings] = useState(DEFAULT_AI_SETTINGS);
+  const [aiUsage, setAiUsage] = useState(null);
+  const [aiSaveError, setAiSaveError] = useState(null);
   const [homepageSettings, setHomepageSettings] = useState({
     showGraphs: true,
     showTotals: true,
@@ -63,6 +78,70 @@ const SettingsWorking = () => {
       setHomepageSettings(JSON.parse(savedHomepageSettings));
     }
   }, []);
+
+  // AI settings live in Firestore because the Cloud Functions read them, but
+  // the heart-rate values are also used by the client-side fitness maths, so
+  // localStorage seeds the form until Firestore answers.
+  useEffect(() => {
+    const localHr = trainingMetricsService.getSettings();
+    setAiSettings((current) => ({ ...current, ...localHr }));
+
+    firebaseService.getAiSettings().then((stored) => {
+      setAiSettings((current) => ({ ...current, ...localHr, ...stored }));
+    });
+  }, []);
+
+  useEffect(() => authService.onAuthChange(setAuthUser), []);
+
+  useEffect(() => {
+    if (!authUser) {
+      setAiUsage(null);
+      return;
+    }
+    firebaseService.getAiUsageSummary(authUser.uid).then(setAiUsage);
+  }, [authUser]);
+
+  const handleAiSettingChange = useCallback(async (key, value) => {
+    const next = { ...aiSettings, [key]: value };
+    setAiSettings(next);
+    setAiSaveError(null);
+
+    // Keep the client-side fitness maths in step with what the coach will see.
+    if (['restingHR', 'maxHR', 'gender'].includes(key)) {
+      localStorage.setItem(
+        'trainingMetricsSettings',
+        JSON.stringify({ restingHR: next.restingHR, maxHR: next.maxHR, gender: next.gender })
+      );
+      trainingMetricsService.clearCache();
+    }
+
+    try {
+      await firebaseService.saveAiSettings(next);
+    } catch (err) {
+      setAiSaveError('Could not save that setting. Check your connection and try again.');
+    }
+  }, [aiSettings]);
+
+  const handleSignIn = async () => {
+    setIsSigningIn(true);
+    setAuthError(null);
+    try {
+      await authService.signInWithGoogle();
+    } catch (err) {
+      setAuthError(err.message);
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    setAuthError(null);
+    try {
+      await authService.signOutUser();
+    } catch (err) {
+      setAuthError('Sign-out failed. Please try again.');
+    }
+  };
 
   const handleDateFormatChange = (format) => {
     setDateFormat(format);
@@ -561,6 +640,167 @@ const SettingsWorking = () => {
                   </div>
                 ))}
               </div>
+            )}
+          </div>
+        </div>
+
+        {/* AI Coach */}
+        <div className="border-t border-blue-500/20 pt-6">
+          <div className="flex items-center space-x-2 mb-3">
+            <Sparkles className="w-4 h-4 text-orange-400" />
+            <h3 className="text-md font-medium text-white">AI Coach</h3>
+          </div>
+          <p className="text-sm text-slate-300 mb-4">
+            Generates training plans and individual workouts from your actual training data.
+            API keys are held server-side and are never sent to your browser.
+          </p>
+
+          {/* Account */}
+          <div className="athletic-card rounded-lg p-4 mb-4">
+            {authUser ? (
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-sm font-medium text-white truncate">{authUser.email}</p>
+                  <p className="text-xs text-slate-400">Signed in — AI generation is available</p>
+                </div>
+                <button
+                  onClick={handleSignOut}
+                  className="px-3 py-2 athletic-button-secondary text-slate-300 rounded-lg text-sm flex items-center justify-center space-x-2"
+                >
+                  <LogOut className="w-4 h-4" />
+                  <span>Sign out</span>
+                </button>
+              </div>
+            ) : (
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div>
+                  <p className="text-sm font-medium text-white">Not signed in</p>
+                  <p className="text-xs text-slate-400">
+                    Sign in to use AI generation. Everything else works without an account.
+                  </p>
+                </div>
+                <button
+                  onClick={handleSignIn}
+                  disabled={isSigningIn}
+                  className="px-3 py-2 athletic-button-primary text-white rounded-lg text-sm flex items-center justify-center space-x-2 disabled:opacity-60"
+                >
+                  <LogIn className="w-4 h-4" />
+                  <span>{isSigningIn ? 'Signing in…' : 'Sign in with Google'}</span>
+                </button>
+              </div>
+            )}
+            {authError && (
+              <p className="mt-3 text-sm text-red-300 bg-red-500/10 border border-red-500/30 rounded-lg p-2">
+                {authError}
+              </p>
+            )}
+          </div>
+
+          {/* Provider */}
+          <div className="mb-4">
+            <label className="block text-sm font-medium text-slate-300 mb-2">Model provider</label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {AI_PROVIDERS.map((option) => (
+                <button
+                  key={option.value}
+                  onClick={() => handleAiSettingChange('aiProvider', option.value)}
+                  className={`px-4 py-3 rounded-lg text-left border transition-colors ${
+                    aiSettings.aiProvider === option.value
+                      ? 'bg-orange-500/20 border-orange-500/50 text-white'
+                      : 'athletic-card border-slate-600 text-slate-300 hover:border-slate-500'
+                  }`}
+                >
+                  <span className="block text-sm font-medium">{option.label}</span>
+                  <span className="block text-xs text-slate-400">{option.detail}</span>
+                </button>
+              ))}
+            </div>
+            <p className="text-xs text-slate-400 mt-2">
+              Takes effect on the next generation. No redeploy needed.
+            </p>
+          </div>
+
+          {/* Heart rate parameters */}
+          <div className="mb-4">
+            <div className="flex items-center space-x-2 mb-2">
+              <Heart className="w-4 h-4 text-orange-400" />
+              <label className="text-sm font-medium text-slate-300">Heart rate profile</label>
+            </div>
+            <p className="text-xs text-slate-400 mb-3">
+              Used for training load (CTL, ATL, form). The coach and the fitness page share these values.
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Resting HR</label>
+                <input
+                  type="number"
+                  min="30"
+                  max="120"
+                  value={aiSettings.restingHR}
+                  onChange={(e) => handleAiSettingChange('restingHR', parseInt(e.target.value, 10) || 0)}
+                  className="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded-lg text-white focus:ring-2 focus:ring-orange-500 focus:border-orange-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Max HR</label>
+                <input
+                  type="number"
+                  min="120"
+                  max="230"
+                  value={aiSettings.maxHR}
+                  onChange={(e) => handleAiSettingChange('maxHR', parseInt(e.target.value, 10) || 0)}
+                  className="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded-lg text-white focus:ring-2 focus:ring-orange-500 focus:border-orange-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Sex</label>
+                <select
+                  value={aiSettings.gender}
+                  onChange={(e) => handleAiSettingChange('gender', e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded-lg text-white focus:ring-2 focus:ring-orange-500 focus:border-orange-500"
+                >
+                  <option value="male">Male</option>
+                  <option value="female">Female</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          {aiSaveError && (
+            <p className="mb-4 text-sm text-red-300 bg-red-500/10 border border-red-500/30 rounded-lg p-2">
+              {aiSaveError}
+            </p>
+          )}
+
+          {/* Spend */}
+          <div className="athletic-card rounded-lg p-4">
+            <p className="text-sm font-medium text-white mb-1">This month</p>
+            {!authUser ? (
+              <p className="text-xs text-slate-400">Sign in to see your usage.</p>
+            ) : aiUsage === null ? (
+              <p className="text-xs text-slate-400">Loading…</p>
+            ) : aiUsage.error ? (
+              <p className="text-xs text-slate-400">Usage is unavailable right now.</p>
+            ) : (
+              <>
+                <p className="text-2xl font-bold text-white">${aiUsage.costUsd.toFixed(3)}</p>
+                <p className="text-xs text-slate-400">
+                  {aiUsage.calls} generation{aiUsage.calls === 1 ? '' : 's'} •{' '}
+                  {(aiUsage.inputTokens + aiUsage.outputTokens).toLocaleString()} tokens
+                  {Object.keys(aiUsage.byProvider).length > 0 && (
+                    <>
+                      {' • '}
+                      {Object.entries(aiUsage.byProvider)
+                        .map(([name, cost]) => `${name} $${cost.toFixed(3)}`)
+                        .join(', ')}
+                    </>
+                  )}
+                </p>
+                <p className="text-xs text-slate-500 mt-2">
+                  Estimated from token counts. Set a hard monthly cap in your provider's console —
+                  only billing limits can protect you from a leaked key.
+                </p>
+              </>
             )}
           </div>
         </div>

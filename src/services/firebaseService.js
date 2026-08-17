@@ -26,6 +26,10 @@ const firebaseConfig = {
 const app = initializeApp(firebaseConfig);
 const db = getFirestore(app);
 
+// Shared with authService and aiPlanService so the whole app runs on one
+// Firebase app instance rather than initialising a second one.
+export { app, db };
+
 class FirebaseService {
   constructor() {
     // Simple in-memory cache to prevent duplicate reads
@@ -1600,6 +1604,75 @@ class FirebaseService {
     // Single-user app (no login): use a fixed key so saved courses and training
     // plans are consistent across devices.
     return 'default';
+  }
+
+  /**
+   * AI settings: which provider to use, plus the heart-rate parameters the
+   * Cloud Functions need for training-load maths.
+   *
+   * These live in Firestore rather than localStorage because the functions have
+   * to read them — localStorage exists only in the browser.
+   */
+  async getAiSettings() {
+    try {
+      const snapshot = await getDoc(doc(db, 'users', this.getUserId(), 'settings', 'ai'));
+      return snapshot.exists() ? snapshot.data() : {};
+    } catch (error) {
+      console.error('Error loading AI settings:', error);
+      return {};
+    }
+  }
+
+  async saveAiSettings(settings) {
+    try {
+      await setDoc(doc(db, 'users', this.getUserId(), 'settings', 'ai'), settings, { merge: true });
+    } catch (error) {
+      console.error('Error saving AI settings:', error);
+      throw error;
+    }
+  }
+
+  /**
+   * Month-to-date LLM spend for the signed-in account.
+   *
+   * Records are written server-side and are readable only by their owner, so
+   * this returns zeroes rather than failing when nobody is signed in.
+   */
+  async getAiUsageSummary(userId) {
+    if (!userId) return { calls: 0, costUsd: 0, inputTokens: 0, outputTokens: 0, byProvider: {} };
+
+    try {
+      const monthStart = new Date();
+      monthStart.setDate(1);
+      monthStart.setHours(0, 0, 0, 0);
+
+      const snapshot = await getDocs(
+        query(
+          collection(db, 'aiUsage'),
+          where('userId', '==', userId),
+          where('createdAt', '>=', monthStart),
+          orderBy('createdAt', 'desc'),
+          limit(500)
+        )
+      );
+
+      return snapshot.docs.reduce(
+        (summary, docSnap) => {
+          const record = docSnap.data();
+          const provider = record.provider || 'unknown';
+          summary.calls += 1;
+          summary.costUsd += record.estimatedCostUsd || 0;
+          summary.inputTokens += record.inputTokens || 0;
+          summary.outputTokens += record.outputTokens || 0;
+          summary.byProvider[provider] = (summary.byProvider[provider] || 0) + (record.estimatedCostUsd || 0);
+          return summary;
+        },
+        { calls: 0, costUsd: 0, inputTokens: 0, outputTokens: 0, byProvider: {} }
+      );
+    } catch (error) {
+      console.error('Error loading AI usage summary:', error);
+      return { calls: 0, costUsd: 0, inputTokens: 0, outputTokens: 0, byProvider: {}, error: true };
+    }
   }
 
   /**
